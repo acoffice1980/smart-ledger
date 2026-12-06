@@ -2991,5 +2991,138 @@ App.Data.importExcel=CI.pick;
  };
 })();
 </script>
+<script id="diary-work-report">
+/* Diary Work Report: कोणत्या employee ने कोणत्या दिवशी कोणत्या customers चे काम (diary notes) केले ते दाखवतो. */
+(function(){
+const W={};
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const isoOf=s=>{const m=String(s||'').match(/^(\d{2})-(\d{2})-(\d{4})/);return m?`${m[3]}-${m[2]}-${m[1]}`:''};
+const todayISO=()=>{const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`};
+const isAdmin=()=>State.currentUser&&State.currentUser.role==='admin';
+
+W.render=async()=>{
+ const area=document.getElementById('content-area');
+ const me=State.currentUser.username;
+ const notes=await db.customerNotes.where('fyId').equals(State.currentFY.id).toArray();
+ const users=[...new Set(notes.map(n=>n.addedBy).filter(Boolean).concat(me))].sort();
+ const today=todayISO();
+ area.innerHTML=`<div class="card">
+  <div class="flex justify-between items-center mb-4">
+   <h2 class="font-bold">🧾 My Work Report — Customer Diary</h2>
+   <button class="btn btn-ghost btn-sm" onclick="App.Diary.render()">⬅ Customer Diary</button>
+  </div>
+  <p class="marathi mb-4" style="color:var(--text-secondary)">Diary मध्ये ज्या customers चे notes टाकले, त्यांची यादी (customer-wise).</p>
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:1rem;margin-bottom:1rem">
+   <div><label class="marathi" style="display:block;margin-bottom:.25rem;font-weight:600">Employee</label>
+    <select id="dw-user" class="input" ${isAdmin()?'':'disabled'}>
+     ${isAdmin()?'<option value="__ALL__">सगळे (All)</option>':''}
+     ${users.map(u=>`<option value="${esc(u)}" ${u===me?'selected':''}>${esc(u)}</option>`).join('')}
+    </select></div>
+   <div><label class="marathi" style="display:block;margin-bottom:.25rem;font-weight:600">From Date</label><input type="date" id="dw-from" class="input" value="${today}"></div>
+   <div><label class="marathi" style="display:block;margin-bottom:.25rem;font-weight:600">To Date</label><input type="date" id="dw-to" class="input" value="${today}"></div>
+  </div>
+  <div class="flex gap-2 mb-4">
+   <button class="btn btn-primary" onclick="App.Diary.workLoad()">🔍 Show</button>
+   <button class="btn btn-info" onclick="App.Diary.workToday()">📅 आज</button>
+   <button class="btn btn-success hidden" id="dw-export" onclick="App.Diary.workExport()">📤 Excel</button>
+  </div>
+  <p id="dw-summary" class="marathi mb-2" style="font-weight:600"></p>
+  <div style="overflow-x:auto"><table class="data-table" id="dw-table">
+   <thead><tr><th>#</th><th>Customer</th><th>Contact</th><th>Notes</th><th>Details (वेळ + Note)</th></tr></thead><tbody></tbody></table></div>
+ </div>`;
+ W.load();
+};
+
+W.today=()=>{
+ const t=todayISO();
+ document.getElementById('dw-from').value=t;document.getElementById('dw-to').value=t;
+ W.load();
+};
+
+W.load=async()=>{
+ const user=isAdmin()?document.getElementById('dw-user').value:State.currentUser.username;
+ const from=document.getElementById('dw-from').value,to=document.getElementById('dw-to').value;
+ if(!from||!to)return Utils.toast('दोन्ही dates निवडा.','error');
+ if(from>to)return Utils.toast('From date To date नंतर असू शकत नाही.','error');
+ const [notes,custs]=await Promise.all([
+  db.customerNotes.where('fyId').equals(State.currentFY.id).toArray(),
+  db.customers.where('fyId').equals(State.currentFY.id).toArray()
+ ]);
+ const cmap=new Map(custs.map(c=>[c.id,c]));
+ const hit=notes.filter(n=>{
+  if(user!=='__ALL__'&&n.addedBy!==user)return false;
+  const d=isoOf(n.addedAt);return d&&d>=from&&d<=to;
+ }).sort((a,b)=>(isoOf(a.addedAt)+String(a.addedAt).slice(11)).localeCompare(isoOf(b.addedAt)+String(b.addedAt).slice(11)));
+ const groups=new Map();
+ hit.forEach(n=>{if(!groups.has(n.customerId))groups.set(n.customerId,[]);groups.get(n.customerId).push(n)});
+ const rows=[...groups.entries()].map(([id,list])=>({id,c:cmap.get(id),list}));
+ rows.sort((a,b)=>String(a.c?.customerName||'').localeCompare(String(b.c?.customerName||'')));
+ W.rows=rows;W.meta={user,from,to};
+ const multiDay=from!==to;
+ document.getElementById('dw-summary').textContent=rows.length
+  ?`✅ ${rows.length} customers | 📝 ${hit.length} notes ${user==='__ALL__'?'(सगळे employees)':'('+user+')'}`
+  :'❌ या कालावधीत कोणतेही diary notes सापडले नाहीत.';
+ document.getElementById('dw-export').classList.toggle('hidden',!rows.length);
+ document.querySelector('#dw-table tbody').innerHTML=rows.map((r,i)=>`
+  <tr onclick="App.Diary.workOpen(${r.id})" title="Diary उघडा">
+   <td>${i+1}</td>
+   <td class="font-bold">${esc(r.c?r.c.customerName:'(deleted customer)')}</td>
+   <td>${esc(r.c?.contactNo||'—')}</td>
+   <td>${r.list.length}</td>
+   <td style="font-size:.85rem">${r.list.map(n=>`<div style="margin-bottom:.25rem"><b>${esc(multiDay?n.addedAt.slice(0,16):n.addedAt.slice(11,16))}</b>${user==='__ALL__'?' ['+esc(n.addedBy)+']':''} — ${esc(n.noteText)}</div>`).join('')}</td>
+  </tr>`).join('');
+};
+
+W.open=async id=>{
+ const c=await db.customers.get(id);
+ if(!c)return Utils.toast('Customer सापडला नाही.','error');
+ await App.Diary.render();
+ App.Diary.loadCust(c);
+};
+
+W.export=()=>{
+ if(!W.rows||!W.rows.length)return;
+ const out=[];
+ W.rows.forEach(r=>r.list.forEach(n=>out.push({
+  'Date & Time':n.addedAt,'Employee':n.addedBy,'Customer':r.c?r.c.customerName:'',
+  'Contact':r.c?r.c.contactNo:'','Note':n.noteText
+ })));
+ const wb=XLSX.utils.book_new();
+ XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(out),'Work Report');
+ XLSX.writeFile(wb,`DiaryWork_${W.meta.user==='__ALL__'?'ALL':W.meta.user}_${W.meta.from}_to_${W.meta.to}.xlsx`);
+ Utils.toast('Exported!','success');
+};
+
+/* App.Diary मध्ये functions जोडा */
+App.Diary.workRender=W.render;App.Diary.workLoad=W.load;App.Diary.workToday=W.today;
+App.Diary.workOpen=W.open;App.Diary.workExport=W.export;
+
+/* Customer Diary page वर वर button */
+const oldRender=App.Diary.render.bind(App.Diary);
+App.Diary.render=async function(){
+ await oldRender();
+ const h=document.querySelector('#content-area .card h2');
+ if(h&&!document.getElementById('dw-open-btn')){
+  const b=document.createElement('button');
+  b.id='dw-open-btn';b.className='btn btn-info btn-sm';b.style.marginLeft='1rem';
+  b.textContent='🧾 My Work Report';b.onclick=W.render;
+  h.appendChild(b);
+ }
+};
+
+/* Sidebar मध्ये Customer Diary च्या खाली नवीन item */
+const oldSide=App.UI.renderSidebar.bind(App.UI);
+App.UI.renderSidebar=function(){
+ oldSide();
+ const diaryBtn=[...document.querySelectorAll('#sidebar-nav .nav-btn')].find(b=>(b.getAttribute('onclick')||'').includes('App.Diary.render()'));
+ if(diaryBtn){
+  const nb=document.createElement('button');
+  nb.className='nav-btn marathi';nb.setAttribute('onclick','App.Diary.workRender()');
+  nb.innerHTML='<span>🧾 My Work Report</span>';
+  diaryBtn.insertAdjacentElement('afterend',nb);
+ }
+};
+})();
+</script>
 </body>
 </html>
