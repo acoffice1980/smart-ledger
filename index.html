@@ -3165,7 +3165,7 @@ document.addEventListener('keydown',function(e){
   const inSide=!!(a&&a.closest&&a.closest('#sidebar')),isTyping=typing(a);
 
     /* ---------- ESC ---------- */
-    if(k==='Escape'){
+    if(k==='Escape')return;   // Esc handling vegla script madhe aahe
     if($('#ts-overlay.open'))return;                                  // Theme Studio स्वतः बंद होतो
     if(modal){ if(App.SnakeGame.active)App.SnakeGame.stop(); else App.UI.closeModal(modal.id); e.preventDefault(); return; }
     const acs=[...document.querySelectorAll('.autocomplete-list:not(.hidden)')];
@@ -3266,6 +3266,39 @@ document.addEventListener('keydown',function(e){
   }
 },true);
 })();
+</script>
+    <script id="esc-to-dashboard">
+window.addEventListener('keydown', function(e){
+  if (e.key !== 'Escape' && e.keyCode !== 27) return;
+  console.log('ESC pressed');
+  try {
+    // Theme Studio ughda asel tar to swatah band hoto
+    const ts = document.getElementById('ts-overlay');
+    if (ts && ts.classList.contains('open')) return;
+
+    // 1) Popup ughda asel tar to band kara
+    const modal = [...document.querySelectorAll('.modal-overlay.open')].pop();
+    if (modal) {
+      if (App.SnakeGame && App.SnakeGame.active) App.SnakeGame.stop();
+      else App.UI.closeModal(modal.id);
+      return;
+    }
+
+    // 2) Bank autocomplete list ughdi asel tar ti band kara
+    const acs = [...document.querySelectorAll('.autocomplete-list:not(.hidden)')];
+    if (acs.length) { acs.forEach(x => x.classList.add('hidden')); return; }
+
+    // 3) Main app dakhvat nasel kinva FY select nasel tar kahi karu naka
+    const main = document.getElementById('main-app');
+    if (!main || main.classList.contains('hidden') || !State.currentFY) return;
+
+    // 4) Typing field madhun baher ya aani Dashboard var ja
+    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+    if (!document.getElementById('dash-root')) App.Dashboard.render();
+  } catch (err) {
+    console.error('ESC error:', err);
+  }
+}, true);
 </script>
 </body>
 </html>
