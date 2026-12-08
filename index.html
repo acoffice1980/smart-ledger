@@ -1238,7 +1238,7 @@ const Diary = {
         const area = document.getElementById('content-area');
         area.innerHTML = `
             <div class="card">
-                <h2 class="font-bold mb-4">📓 Customer Diary</h2>
+                <div class="flex justify-between items-center mb-4"><h2 class="font-bold">📓 Customer Diary</h2><button class="btn btn-ghost btn-sm" onclick="App.Dashboard.render()">⬅ Back</button></div>
                 <div class="flex gap-2 mb-4">
                     <input type="text" id="diary-search" class="input" placeholder="Customer Name टाका..." onkeydown="if(event.key==='Enter') App.Diary.search()">
                     <button class="btn btn-primary" onclick="App.Diary.search()">🔍 Search</button>
