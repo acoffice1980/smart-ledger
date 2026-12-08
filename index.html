@@ -3164,17 +3164,19 @@ document.addEventListener('keydown',function(e){
   const k=e.key,a=document.activeElement,modal=openModal();
   const inSide=!!(a&&a.closest&&a.closest('#sidebar')),isTyping=typing(a);
 
-  /* ---------- ESC ---------- */
-  if(k==='Escape'){
+    /* ---------- ESC ---------- */
+    if(k==='Escape'){
     if($('#ts-overlay.open'))return;                                  // Theme Studio स्वतः बंद होतो
     if(modal){ if(App.SnakeGame.active)App.SnakeGame.stop(); else App.UI.closeModal(modal.id); e.preventDefault(); return; }
     const acs=[...document.querySelectorAll('.autocomplete-list:not(.hidden)')];
-    if(acs.length){acs.forEach(x=>x.classList.add('hidden'));return;}
-    if(isTyping){a.blur();return;}                                    // आधी typing मधून बाहेर
-    if(vis($('#main-app'))&&!$('#dash-root')&&State.currentFY)App.Dashboard.render();   // मग Dashboard ला परत
+    if(acs.length){acs.forEach(x=>x.classList.add('hidden'));e.preventDefault();return;}
+    if(isTyping)a.blur();                                             // typing field सोडा, आणि लगेच पुढे Dashboard ला जा
+    if(vis($('#main-app'))&&State.currentFY&&!document.getElementById('dash-root')){
+      e.preventDefault();
+      App.Dashboard.render();
+    }
     return;
   }
-
   /* ---------- ARROW UP / DOWN ---------- */
   if(k==='ArrowDown'||k==='ArrowUp'){
     const d=k==='ArrowDown'?1:-1;
