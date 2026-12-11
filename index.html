@@ -552,12 +552,12 @@ const Utils = {
     parseDate(str) {
         if (!str) return null;
         if (/^\d{2}-\d{2}-\d{4}$/.test(str)) { const [d,m,y] = str.split('-'); return new Date(+y, +m-1, +d); }
-        const d = new Date(str);
+        const d = new Date(/^\d{4}-\d{2}-\d{2}$/.test(str) ? str + 'T00:00:00' : str);
         return isNaN(d) ? null : d;
     },
     toISO(str) {
         const d = this.parseDate(str);
-        return d ? d.toISOString().slice(0,10) : '';
+        return d ? `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}` : '';
     },
     todayStr() { const d = new Date(); return `${String(d.getDate()).padStart(2,'0')}-${String(d.getMonth()+1).padStart(2,'0')}-${d.getFullYear()}`; },
     nowStr() { const d = new Date(); return `${String(d.getDate()).padStart(2,'0')}-${String(d.getMonth()+1).padStart(2,'0')}-${d.getFullYear()} ${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}:${String(d.getSeconds()).padStart(2,'0')}`; },
@@ -584,6 +584,7 @@ const Utils = {
         if (digits.startsWith('91') && digits.length === 12) digits = digits.slice(2);
         return digits;
     },
+    esc(v) { return String(v ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); },
     fyMonths() { return ['Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec','Jan','Feb','Mar']; }
 };
 
@@ -686,6 +687,7 @@ const FY = {
         if (!year) return Utils.toast('Valid year टाका.', 'error');
         const label = `FY ${year}-${String(year+1).slice(-2)}`;
         if (await db.financialYears.where('label').equals(label).first()) return Utils.toast('हे Financial Year आधीच आहे!', 'error');
+        if (document.getElementById('copy-prev-fy').checked && !document.getElementById('copy-source-fy').value) return Utils.toast('Source FY निवडा.', 'error');
         const newFyId = await db.financialYears.add({
             label, startDate: `01-04-${year}`, endDate: `31-03-${year+1}`, isActive: true, isLocked: false, lastOpened: Date.now()
         });
@@ -710,9 +712,11 @@ const FY = {
                 cust.fyId = targetFyId; cust.originCustomerId = oldId; cust.createdAt = Utils.todayStr();
                 const newId = await db.customers.add(cust); custCount++;
                 const banks = await db.bankAccounts.where('customerId').equals(oldId).toArray();
+                const bankIds = {};
                 for (const b of banks) {
+                    const oldBankId = b.id;
                     delete b.id; b.fyId = targetFyId; b.customerId = newId;
-                    await db.bankAccounts.add(b); bankCount++;
+                    bankIds[oldBankId] = await db.bankAccounts.add(b); bankCount++;
                 }
                 if (copyNotes) {
                     const notes = await db.customerNotes.where('customerId').equals(oldId).toArray();
@@ -720,7 +724,7 @@ const FY = {
                 }
                 if (copyStmts) {
                     const stmts = await db.statementRecords.where('customerId').equals(oldId).toArray();
-                    for (const s of stmts) { delete s.id; s.fyId = targetFyId; s.customerId = newId; await db.statementRecords.add(s); stmtCount++; }
+                    for (const s of stmts) { delete s.id; s.fyId = targetFyId; s.customerId = newId; s.bankAccountId = bankIds[s.bankAccountId]; if (!s.bankAccountId) continue; await db.statementRecords.add(s); stmtCount++; }
                 }
             }
         });
@@ -787,7 +791,7 @@ const FY = {
         document.getElementById('topbar-fy-label').textContent = fy.label;
         document.getElementById('topbar-user').textContent = `👤 ${State.currentUser.username}`;
         App.UI.renderSidebar();
-        App.Dashboard.render();
+        await App.Dashboard.render();
         App.Backup.checkReminder();
     }
 };
@@ -797,7 +801,11 @@ const FY = {
 // ==========================================
 const UI = {
     openModal(id) { document.getElementById(id).classList.add('open'); },
-    closeModal(id) { document.getElementById(id).classList.remove('open'); },
+    closeModal(id) {
+        document.getElementById(id).classList.remove('open');
+        if (id === 'generic-modal' && SnakeGame.active) { SnakeGame.active = false; clearInterval(SnakeGame.interval); }
+        document.activeElement?.blur();
+    },
     toggleTheme() {
         const themes = ['Default', 'Blue', 'Green', 'Pink', 'Dark'];
         State.theme = themes[(themes.indexOf(State.theme) + 1) % themes.length];
@@ -1035,6 +1043,7 @@ const Customers = {
         const picker = document.getElementById('edit-picker');
         picker.classList.remove('hidden');
         if (results.length === 1) { this.openEditModal(results[0]); return; }
+        if (!results.length) { picker.innerHTML = '<p class="marathi">कोणताही customer सापडला नाही.</p>'; return; }
         picker.innerHTML = `<div class="picker-list">${results.map(c => `
             <div class="picker-item" onclick='App.Customers.openEditModal(${JSON.stringify(c).replace(/'/g, "&#39;")})'>
                 <div class="font-bold">${c.customerName}</div><div style="font-size:0.85rem;">${c.firmName || ''} | ${c.contactNo || ''}</div>
@@ -1044,22 +1053,22 @@ const Customers = {
         const banks = await db.bankAccounts.where('customerId').equals(c.id).toArray();
         const content = document.getElementById('generic-modal-content');
         content.innerHTML = `
-            <div class="modal-header"><h3>Edit: ${c.customerName}</h3><button class="btn btn-ghost" onclick="App.UI.closeModal('generic-modal')">✖</button></div>
+            <div class="modal-header"><h3>Edit: ${Utils.esc(c.customerName)}</h3><button class="btn btn-ghost" onclick="App.UI.closeModal('generic-modal')">✖</button></div>
             <div class="modal-body">
                 <form id="edit-customer-form" class="flex flex-col gap-4">
                     <input type="hidden" name="id" value="${c.id}">
                     <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1rem;">
-                        <div><label class="marathi" style="font-weight:600; display:block; margin-bottom:0.25rem;">Customer Name *</label><input type="text" name="customerName" class="input" value="${c.customerName}" required></div>
-                        <div><label class="marathi" style="font-weight:600; display:block; margin-bottom:0.25rem;">Firm Name</label><input type="text" name="firmName" class="input" value="${c.firmName || ''}"></div>
-                        <div><label class="marathi" style="font-weight:600; display:block; margin-bottom:0.25rem;">Contact No</label><input type="text" name="contactNo" class="input" value="${c.contactNo || ''}"></div>
-                        <div><label class="marathi" style="font-weight:600; display:block; margin-bottom:0.25rem;">PAN Card No</label><input type="text" name="panCardNo" class="input" value="${c.panCardNo || ''}" style="text-transform:uppercase;"></div>
-                        <div><label class="marathi" style="font-weight:600; display:block; margin-bottom:0.25rem;">GST No</label><input type="text" name="gstNo" class="input" value="${c.gstNo || ''}" style="text-transform:uppercase;"></div>
-                        <div><label class="marathi" style="font-weight:600; display:block; margin-bottom:0.25rem;">Aadhar No</label><input type="text" name="aadharNo" class="input" value="${c.aadharNo || ''}"></div>
-                        <div><label class="marathi" style="font-weight:600; display:block; margin-bottom:0.25rem;">City</label><input type="text" name="city" class="input" value="${c.city || ''}"></div>
-                        <div><label class="marathi" style="font-weight:600; display:block; margin-bottom:0.25rem;">Date of Birth</label><input type="text" name="dob" class="input" value="${c.dob || ''}"></div>
+                        <div><label class="marathi" style="font-weight:600; display:block; margin-bottom:0.25rem;">Customer Name *</label><input type="text" name="customerName" class="input" value="${Utils.esc(c.customerName)}" required></div>
+                        <div><label class="marathi" style="font-weight:600; display:block; margin-bottom:0.25rem;">Firm Name</label><input type="text" name="firmName" class="input" value="${Utils.esc(c.firmName)}"></div>
+                        <div><label class="marathi" style="font-weight:600; display:block; margin-bottom:0.25rem;">Contact No</label><input type="text" name="contactNo" class="input" value="${Utils.esc(c.contactNo)}"></div>
+                        <div><label class="marathi" style="font-weight:600; display:block; margin-bottom:0.25rem;">PAN Card No</label><input type="text" name="panCardNo" class="input" value="${Utils.esc(c.panCardNo)}" style="text-transform:uppercase;"></div>
+                        <div><label class="marathi" style="font-weight:600; display:block; margin-bottom:0.25rem;">GST No</label><input type="text" name="gstNo" class="input" value="${Utils.esc(c.gstNo)}" style="text-transform:uppercase;"></div>
+                        <div><label class="marathi" style="font-weight:600; display:block; margin-bottom:0.25rem;">Aadhar No</label><input type="text" name="aadharNo" class="input" value="${Utils.esc(c.aadharNo)}"></div>
+                        <div><label class="marathi" style="font-weight:600; display:block; margin-bottom:0.25rem;">City</label><input type="text" name="city" class="input" value="${Utils.esc(c.city)}"></div>
+                        <div><label class="marathi" style="font-weight:600; display:block; margin-bottom:0.25rem;">Date of Birth</label><input type="text" name="dob" class="input" value="${Utils.esc(c.dob)}"></div>
                         <div><label class="marathi" style="font-weight:600; display:block; margin-bottom:0.25rem;">Added By</label><input type="text" name="addedBy" class="input" value="${State.currentUser.username}" readonly></div>
                     </div>
-                    <div><label class="marathi" style="font-weight:600; display:block; margin-bottom:0.25rem;">Address</label><textarea name="address" class="input" rows="2">${c.address || ''}</textarea></div>
+                    <div><label class="marathi" style="font-weight:600; display:block; margin-bottom:0.25rem;">Address</label><textarea name="address" class="input" rows="2">${Utils.esc(c.address)}</textarea></div>
                     <div style="border: 1px solid var(--border); border-radius: var(--radius); padding: 1rem; background: var(--bg-primary);">
                         <h4 class="font-bold mb-2 marathi">🏦 Bank Accounts</h4>
                         <div id="edit-bank-rows-container"></div>
@@ -1071,21 +1080,21 @@ const Customers = {
                 <button class="btn btn-ghost" onclick="App.UI.closeModal('generic-modal')">Cancel</button>
                 <button class="btn btn-success" onclick="App.Customers.saveEdit()">💾 Save Changes</button>
             </div>`;
-        banks.forEach(b => this.addBankRowTo('edit-bank-rows-container', b.bankName, b.accountNo, b.ifscCode));
+        banks.forEach(b => this.addBankRowTo('edit-bank-rows-container', b.bankName, b.accountNo, b.ifscCode, b.id));
         App.UI.openModal('generic-modal');
     },
-    addBankRowTo(containerId, bank = '', acc = '', ifsc = '') {
+    addBankRowTo(containerId, bank = '', acc = '', ifsc = '', id = '') {
         const container = document.getElementById(containerId);
         const idx = container.children.length + 1;
-        const div = document.createElement('div'); div.className = 'bank-row';
+        const div = document.createElement('div'); div.className = 'bank-row'; div.dataset.id = id;
         div.innerHTML = `
             <span style="font-weight:bold; width: 20px;">${idx}.</span>
             <div class="autocomplete-wrapper">
-                <input type="text" class="input bank-name" placeholder="Bank Name" value="${bank}" oninput="App.Customers.handleBankAutocomplete(this)" onkeydown="App.Customers.handleBankKeydown(event, this)">
+                <input type="text" class="input bank-name" placeholder="Bank Name" value="${Utils.esc(bank)}" oninput="App.Customers.handleBankAutocomplete(this)" onkeydown="App.Customers.handleBankKeydown(event, this)">
                 <div class="autocomplete-list hidden"></div>
             </div>
-            <input type="text" class="input" placeholder="A/C No" value="${acc}" style="flex:1;">
-            <input type="text" class="input" placeholder="IFSC" value="${ifsc}" style="width: 120px;">
+            <input type="text" class="input" placeholder="A/C No" value="${Utils.esc(acc)}" style="flex:1;">
+            <input type="text" class="input" placeholder="IFSC" value="${Utils.esc(ifsc)}" style="width: 120px;">
             <button type="button" class="btn btn-danger" style="padding: 0.4rem 0.8rem;" onclick="this.parentElement.remove()">✖</button>`;
         container.appendChild(div);
     },
@@ -1099,7 +1108,7 @@ const Customers = {
             const bName = row.querySelector('.bank-name').value.trim();
             const bAcc = row.querySelectorAll('input')[1].value.trim();
             const bIfsc = row.querySelectorAll('input')[2].value.trim();
-            if (bName || bAcc) banks.push({ bankName: bName, accountNo: bAcc, ifscCode: bIfsc });
+            if (bName || bAcc) banks.push({ id: Number(row.dataset.id) || null, bankName: bName, accountNo: bAcc, ifscCode: bIfsc });
         });
         await db.transaction('rw', db.customers, db.bankAccounts, db.editHistory, async () => {
             await db.customers.update(id, {
@@ -1107,10 +1116,15 @@ const Customers = {
                 panCardNo: data.panCardNo.trim().toUpperCase(), gstNo: data.gstNo.trim().toUpperCase(), aadharNo: data.aadharNo.trim(),
                 city: data.city.trim(), dob: data.dob.trim(), addedBy: data.addedBy.trim(), address: data.address.trim()
             });
-            await db.bankAccounts.where('customerId').equals(id).delete();
-            for (const b of banks) {
-                await db.bankAccounts.add({ fyId: State.currentFY.id, customerId: id, bankName: b.bankName, accountNo: b.accountNo, ifscCode: b.ifscCode,
-                    expectedFrom: State.currentFY.startDate, expectedTo: State.currentFY.endDate, isClosed: false });
+            const keep = new Set(banks.map(b => b.id).filter(Boolean));
+            for (const old of await db.bankAccounts.where('customerId').equals(id).toArray()) {
+                if (keep.has(old.id)) continue;
+                await db.statementRecords.where('bankAccountId').equals(old.id).delete();
+                await db.bankAccounts.delete(old.id);
+            }
+            for (const { id: bankId, ...b } of banks) {
+                if (bankId) await db.bankAccounts.update(bankId, b);
+                else await db.bankAccounts.add({ ...b, fyId: State.currentFY.id, customerId: id, expectedFrom: State.currentFY.startDate, expectedTo: State.currentFY.endDate, isClosed: false });
             }
             const changedAt = Utils.nowStr();
             const fields = ['customerName', 'firmName', 'contactNo', 'panCardNo', 'gstNo', 'aadharNo', 'city', 'dob', 'addedBy', 'address'];
@@ -1144,6 +1158,7 @@ const Customers = {
         const results = await db.customers.where('fyId').equals(State.currentFY.id).filter(c => c.customerName.toLowerCase().includes(query.toLowerCase())).toArray();
         const picker = document.getElementById('delete-picker');
         picker.classList.remove('hidden');
+        if (!results.length) { picker.innerHTML = '<p class="marathi">कोणताही customer सापडला नाही.</p>'; return; }
         picker.innerHTML = `<div class="picker-list">${results.map(c => `
             <div class="picker-item" style="border-left: 4px solid var(--danger);" onclick='App.Customers.confirmDelete(${JSON.stringify(c).replace(/'/g, "&#39;")})'>
                 <div class="font-bold">${c.customerName}</div><div style="font-size:0.85rem;">${c.firmName || ''} | ${c.contactNo || ''}</div>
@@ -1613,8 +1628,8 @@ Financial Year ${fy.startDate} TO ${fy.endDate} संपल्यामुळ�
             <div class="card">
                 <h2 class="font-bold mb-4">📋 Document Request & Statement Tracker</h2>
                 <div class="tabs">
-                    <div class="tab active" onclick="App.DocRequest.switchTab('request')">📋 Document Request</div>
-                    <div class="tab" onclick="App.DocRequest.switchTab('pending')">📌 Pending Statements Overview</div>
+                    <div class="tab active" data-tab="request" onclick="App.DocRequest.switchTab('request')">📋 Document Request</div>
+                    <div class="tab" data-tab="pending" onclick="App.DocRequest.switchTab('pending')">📌 Pending Statements Overview</div>
                 </div>
                 <div id="doc-tab-content"></div>
             </div>`;
@@ -1623,7 +1638,7 @@ Financial Year ${fy.startDate} TO ${fy.endDate} संपल्यामुळ�
     async switchTab(tab) {
         this.activeTab = tab;
         document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
-        event?.target?.classList?.add('active');
+        document.querySelector(`.tab[data-tab="${tab}"]`)?.classList.add('active');
         if (tab === 'request') await this.renderRequestTab();
         else await this.renderPendingTab();
     },
@@ -1713,8 +1728,8 @@ Financial Year ${fy.startDate} TO ${fy.endDate} संपल्यामुळ�
         return { label: '🟡 Partially Received', class: 'stmt-partial' };
     },
     buildTimeline(bank, records) {
-        const fyStart = Utils.parseDate(bank.expectedFrom || State.currentFY.startDate);
-        const fyEnd = Utils.parseDate(bank.expectedTo || State.currentFY.endDate);
+        const fyStart = Utils.parseDate(State.currentFY.startDate);
+        const fyEnd = Utils.parseDate(State.currentFY.endDate);
         if (!fyStart || !fyEnd) return '';
         const totalMs = fyEnd - fyStart;
         const months = Utils.fyMonths();
@@ -1731,8 +1746,8 @@ Financial Year ${fy.startDate} TO ${fy.endDate} संपल्यामुळ�
         return html;
     },
     computePendingRanges(bank, records) {
-        const fyStart = Utils.toISO(bank.expectedFrom || State.currentFY.startDate);
-        const fyEnd = Utils.toISO(bank.expectedTo || State.currentFY.endDate);
+        const fyStart = Utils.toISO(State.currentFY.startDate);
+        const fyEnd = Utils.toISO(State.currentFY.endDate);
         if (!fyStart || !fyEnd) return [];
         const ranges = records.map(r => ({ from: Utils.toISO(r.fromDate), to: Utils.toISO(r.toDate) })).filter(r => r.from && r.to).sort((a,b) => a.from.localeCompare(b.from));
         // Merge overlapping
@@ -1749,7 +1764,7 @@ Financial Year ${fy.startDate} TO ${fy.endDate} संपल्यामुळ�
             cursor = new Date(new Date(m.to).getTime() + 86400000).toISOString().slice(0,10);
         }
         if (cursor <= fyEnd) pending.push({ from: this.fmtDate(cursor), to: this.fmtDate(fyEnd) });
-        return pending.filter(p => p.from <= p.to);
+        return pending.filter(p => Utils.toISO(p.from) <= Utils.toISO(p.to));
     },
     fmtDate(iso) { if (!iso) return '—'; const [y,m,d] = iso.split('-'); return `${d}-${m}-${y}`; },
     async sendWA() {
@@ -1767,15 +1782,20 @@ Financial Year ${fy.startDate} TO ${fy.endDate} संपल्यामुळ�
     async renderPendingTab() {
         const container = document.getElementById('doc-tab-content');
         const banks = await db.bankAccounts.where('fyId').equals(State.currentFY.id).toArray();
+        const fyId = State.currentFY.id;
+        const [custList, allRecs] = await Promise.all([db.customers.where('fyId').equals(fyId).toArray(), db.statementRecords.where('fyId').equals(fyId).toArray()]);
+        const custMap = new Map(custList.map(c => [c.id, c]));
         const rows = [];
         let totalAccounts = 0, fullCount = 0, partialCount = 0, pendingCount = 0, closedCount = 0;
         for (const b of banks) {
-            const c = await db.customers.get(b.customerId);
+            const c = custMap.get(b.customerId);
             if (!c) continue;
-            const records = await db.statementRecords.where('bankAccountId').equals(b.id).toArray();
+            const records = allRecs.filter(r => r.bankAccountId === b.id);
             const status = this.computeStatus(b, records);
             const pending = this.computePendingRanges(b, records);
-            const receivedPct = pending.length === 0 && !b.isClosed ? 100 : (b.isClosed ? 100 : Math.round(((12 - pending.length) / 12) * 100));
+            const days = (a, z) => (Utils.parseDate(z) - Utils.parseDate(a)) / 86400000 + 1;
+            const missing = pending.reduce((n, p) => n + days(p.from, p.to), 0);
+            const receivedPct = b.isClosed ? 100 : Math.max(0, Math.round(100 * (1 - missing / days(State.currentFY.startDate, State.currentFY.endDate))));
             totalAccounts++;
             if (b.isClosed) closedCount++;
             else if (status.class === 'stmt-full') fullCount++;
@@ -1884,8 +1904,8 @@ const StatementTracker = {
     async addRecord(bankAccountId) {
         const bank = await db.bankAccounts.get(bankAccountId);
         const cust = await db.customers.get(bank.customerId);
-        const fyStart = bank.expectedFrom || State.currentFY.startDate;
-        const fyEnd = bank.expectedTo || State.currentFY.endDate;
+        const fyStart = State.currentFY.startDate;
+        const fyEnd = State.currentFY.endDate;
         const today = Utils.todayStr();
         const months = Utils.fyMonths();
         const content = document.getElementById('generic-modal-content');
@@ -1926,9 +1946,17 @@ const StatementTracker = {
         const received = document.getElementById('stmt-received').value;
         const mode = document.getElementById('stmt-mode').value;
         const remarks = document.getElementById('stmt-remarks').value.trim();
-        if (!from || !to || !received) return Utils.toast('सर्व dates भरा.', 'error');
-        if (from > to) return Utils.toast('From date To date नंतर असू शकत नाही.', 'error');
+        const picked = [...document.querySelectorAll('#month-chips .selected')].map(x => +x.dataset.idx);
+        let ranges = [[from, to]];
+        if (picked.length) {
+            const y = Utils.parseDate(State.currentFY.startDate).getFullYear(), runs = [];
+            picked.forEach(i => { const last = runs[runs.length-1]; if (last && last[1] === i-1) last[1] = i; else runs.push([i, i]); });
+            ranges = runs.map(([a, z]) => [Utils.toISO(new Date(y, 3+a, 1).toString()), Utils.toISO(new Date(y, 4+z, 0).toString())]);
+        }
+        if (!received || (!picked.length && (!from || !to))) return Utils.toast('सर्व dates भरा.', 'error');
+        if (!picked.length && from > to) return Utils.toast('From date To date नंतर असू शकत नाही.', 'error');
         const bank = await db.bankAccounts.get(bankAccountId);
+        for (const [from, to] of ranges) {
         await db.statementRecords.add({
             fyId: State.currentFY.id, customerId: bank.customerId, bankAccountId,
             fromDate: Utils.formatDate(from), toDate: Utils.formatDate(to), receivedOn: Utils.formatDate(received),
@@ -1938,6 +1966,7 @@ const StatementTracker = {
             fyId: State.currentFY.id, customerId: bank.customerId, changedBy: State.currentUser.username, changedAt: Utils.nowStr(),
             fieldName: 'Statement Received', oldValue: '', newValue: `${bank.bankName} | ${Utils.formatDate(from)} → ${Utils.formatDate(to)}`
         });
+        }
         Utils.toast('Statement record saved!', 'success');
         App.UI.closeModal('generic-modal');
         DocRequest.renderBankCards();
@@ -2073,12 +2102,12 @@ const EditHistory = {
     async load() {
         const filter = document.getElementById('hist-filter').value.trim().toLowerCase();
         let records = await db.editHistory.where('fyId').equals(State.currentFY.id).reverse().sortBy('id');
-        records = records.slice(0, 200);
         if (filter) {
             const custs = await db.customers.where('fyId').equals(State.currentFY.id).filter(c => c.customerName.toLowerCase().includes(filter)).toArray();
             const ids = new Set(custs.map(c => c.id));
             records = records.filter(r => ids.has(r.customerId));
         }
+        records = records.slice(0, 200);
         const rows = [];
         for (const r of records) {
             const c = await db.customers.get(r.customerId);
@@ -2351,6 +2380,8 @@ const Backup = {
             reader.onload = async (evt) => {
                 try {
                     const data = JSON.parse(evt.target.result);
+                    if (!Array.isArray(data.customers) || !Array.isArray(data.financialYears)) throw new Error('ही Smart Ledger backup file नाही');
+                    await this.backupNow(); // restore आधी सध्याच्या data चा safety backup
                     await db.transaction('rw', db.users, db.financialYears, db.customers, db.bankAccounts, db.statementRecords, db.editHistory, db.customerNotes, db.activityLog, db.searchHistory, async () => {
                         await db.users.clear(); if (data.users) await db.users.bulkAdd(data.users);
                         await db.financialYears.clear(); if (data.financialYears) await db.financialYears.bulkAdd(data.financialYears);
@@ -2388,17 +2419,20 @@ const Backup = {
 const Dashboard = {
     async render() {
         const area = document.getElementById('content-area');
+        area.innerHTML = '<div id="dash-root" class="card marathi">⏳ Dashboard load होत आहे...</div>';
+        const root = document.getElementById('dash-root');
+        try {
         const totalCust = await db.customers.where('fyId').equals(State.currentFY.id).count();
         const today = Utils.todayStr().slice(0, 5);
         const bdays = await db.customers.where('fyId').equals(State.currentFY.id).filter(c => c.dob && c.dob.startsWith(today)).toArray();
         const monthStr = Utils.todayStr().slice(3, 10);
-        const editsMonth = await db.editHistory.where('fyId').equals(State.currentFY.id).filter(e => e.changedAt && e.changedAt.includes(monthStr.slice(3))).count();
+        const editsMonth = await db.editHistory.where('fyId').equals(State.currentFY.id).filter(e => e.changedAt && e.changedAt.slice(3, 10) === monthStr).count();
         const allBanks = await db.bankAccounts.where('fyId').equals(State.currentFY.id).toArray();
+        const allRecs = await db.statementRecords.where('fyId').equals(State.currentFY.id).toArray();
         let pendingStmts = 0;
         const custPendingMap = {};
         for (const b of allBanks) {
-            const records = await db.statementRecords.where('bankAccountId').equals(b.id).toArray();
-            const pending = DocRequest.computePendingRanges(b, records);
+            const pending = DocRequest.computePendingRanges(b, allRecs.filter(r => r.bankAccountId === b.id));
             if (pending.length > 0 && !b.isClosed) {
                 pendingStmts++;
                 custPendingMap[b.customerId] = (custPendingMap[b.customerId] || 0) + 1;
@@ -2407,22 +2441,23 @@ const Dashboard = {
         const topPending = Object.entries(custPendingMap).sort((a,b) => b[1]-a[1]).slice(0, 5);
         const topPendingHtml = topPending.length > 0 ? await Promise.all(topPending.map(async ([cid, cnt]) => {
             const c = await db.customers.get(parseInt(cid));
-            return c ? `<div class="flex justify-between p-2" style="border-bottom:1px solid var(--border);"><span>${c.customerName}</span><span class="font-bold" style="color:var(--danger);">${cnt} accounts</span></div>` : '';
+            return c ? `<div tabindex="0" data-kb onclick="App.Dashboard.openPending(${c.id})" class="flex justify-between p-2" style="border-bottom:1px solid var(--border);"><span>${c.customerName}</span><span class="font-bold" style="color:var(--danger);">${cnt} accounts</span></div>` : '';
         })) : [];
         
-        area.innerHTML = `
+        if (!root.isConnected) return; // user दुसऱ्या page वर गेला
+        area.innerHTML = `<div id="dash-root">
             <h2 class="font-bold mb-4" style="font-size: 1.5rem; color: var(--accent);">📊 Dashboard — ${State.currentFY.label}</h2>
             <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 1rem; margin-bottom: 2rem;">
-                <div class="card" style="background: var(--accent); color: white; text-align: center;">
+                <div class="card" tabindex="0" data-kb onclick="App.Customers.renderView()" style="cursor:pointer; background: var(--accent); color: white; text-align: center;">
                     <div style="font-size: 2rem;">👥</div><div style="font-size: 2rem; font-weight: bold;">${totalCust}</div><div class="marathi">Total Customers</div>
                 </div>
-                <div class="card" style="background: #e67e22; color: white; text-align: center;">
+                <div class="card" tabindex="0" data-kb onclick="App.Birthday.render()" style="cursor:pointer; background: #e67e22; color: white; text-align: center;">
                     <div style="font-size: 2rem;">🎂</div><div style="font-size: 2rem; font-weight: bold;">${bdays.length}</div><div class="marathi">Today Birthdays</div>
                 </div>
-                <div class="card" style="background: var(--success); color: white; text-align: center;">
+                <div class="card" tabindex="0" data-kb onclick="App.EditHistory.render()" style="cursor:pointer; background: var(--success); color: white; text-align: center;">
                     <div style="font-size: 2rem;">✏️</div><div style="font-size: 2rem; font-weight: bold;">${editsMonth}</div><div class="marathi">Edits This Month</div>
                 </div>
-                <div class="card" style="background: var(--danger); color: white; text-align: center;">
+                <div class="card" tabindex="0" data-kb onclick="App.Dashboard.openPending()" style="cursor:pointer; background: var(--danger); color: white; text-align: center;">
                     <div style="font-size: 2rem;">📋</div><div style="font-size: 2rem; font-weight: bold;">${pendingStmts}</div><div class="marathi">Pending Statements</div>
                 </div>
             </div>
@@ -2432,7 +2467,17 @@ const Dashboard = {
                 <button class="btn btn-success btn-sm" onclick="window.open('https://wa.me/91${Utils.normalizePhone(b.contactNo)}', '_blank')">💬 Wish</button>
             </div>`).join('')}</div>` : ''}
             ${topPending.length > 0 ? `<div class="card"><h3 class="font-bold mb-4 marathi" style="color: var(--danger);">📌 Top 5 Customers — Most Pending Statements</h3>
-            ${topPendingHtml.join('')}</div>` : ''}`;
+            ${topPendingHtml.join('')}</div>` : ''}</div>`;
+        } catch (err) {
+            console.error(err);
+            if (root.isConnected) root.textContent = '❌ Dashboard load झाला नाही: ' + err.message;
+        }
+    },
+    async openPending(custId) {
+        await DocRequest.render();
+        if (!custId) return DocRequest.switchTab('pending');
+        const c = await db.customers.get(custId);
+        if (c) DocRequest.loadCustomer(c);
     }
 };
 
@@ -2564,7 +2609,8 @@ const SnakeGame = {
             } else { snake.pop(); }
             draw();
         };
-        document.addEventListener('keydown', (e) => {
+        document.removeEventListener('keydown', this.onKey);
+        document.addEventListener('keydown', this.onKey = (e) => {
             if (!this.active) return;
             const k = e.key.toLowerCase();
             if ((k === 'arrowup' || k === 'w') && dir.y === 0) nextDir = {x:0, y:-1};
@@ -2606,7 +2652,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     });
 });
 document.querySelectorAll('.modal-overlay').forEach(overlay => {
-    overlay.addEventListener('click', (e) => { if (e.target === overlay) overlay.classList.remove('open'); });
+    overlay.addEventListener('click', (e) => { if (e.target === overlay) App.UI.closeModal(overlay.id); });
 });
 </script>
 <script id="bank-import-module">
@@ -3127,178 +3173,154 @@ App.UI.renderSidebar=function(){
     <script id="keyboard-nav">
 (function(){
 const st=document.createElement('style');
-st.textContent=`.nav-btn:focus-visible,.nav-header:focus-visible{outline:2px solid #22d3ee;outline-offset:-2px;background:rgba(255,255,255,.15)}
-.kb-active{outline:2px solid #22d3ee!important;outline-offset:-2px;background:rgba(34,211,238,.18)!important}`;
+st.textContent=`.nav-btn:focus-visible,.nav-header:focus-visible,[tabindex]:focus-visible,.btn:focus-visible,.kb-active{outline:3px solid #22d3ee!important;outline-offset:1px}
+.modal-overlay:not(.open){visibility:hidden}`;
 document.head.appendChild(st);
-
-const $=s=>document.querySelector(s);
+const $=s=>document.querySelector(s), all=(r,s)=>[...r.querySelectorAll(s)];
 const vis=el=>!!el&&el.offsetParent!==null;
-const typing=el=>!!el&&(el.tagName==='TEXTAREA'||el.tagName==='SELECT'||(el.tagName==='INPUT'&&el.type!=='checkbox'&&el.type!=='radio'&&el.type!=='button'));
-const openModal=()=>[...document.querySelectorAll('.modal-overlay.open')].pop();
-const scopeEl=()=>openModal()||$('#content-area');
-const pickers=()=>[...scopeEl().querySelectorAll('.picker-item')].filter(vis);
-const rowsIn=()=>openModal()?[]:[...$('#content-area').querySelectorAll('.data-table tbody tr')].filter(r=>vis(r)&&r.children.length>1);
-const sideItems=()=>[...document.querySelectorAll('#sidebar-nav .nav-header, #sidebar-nav .nav-btn')].filter(vis);
-let lastSide=null;
+const modalOpen=()=>all(document,'.modal-overlay.open').pop();
+const scope=()=>modalOpen()||(vis($('#main-app'))?$('#content-area'):vis($('#fy-screen'))?$('#fy-screen'):$('#login-screen'));
+const FIELD='input:not([type=hidden]):not([readonly]):not([disabled]),select:not([disabled]),textarea,.month-chip';
+const fields=r=>all(r,FIELD).filter(vis);
+const typing=el=>!!el&&el.matches('textarea,select,input:not([type=checkbox]):not([type=radio]):not([type=button])');
+const mainBtn=r=>all(r,'button[type=submit],.btn-success,.btn-primary,.btn-danger').filter(b=>vis(b)&&!b.disabled&&!b.closest('.bank-row,#bank-rows-container+button'));
+const saveBtn=r=>r.querySelector('button[type=submit]')||all(r,'.modal-footer .btn-success,.modal-footer .btn-primary').find(vis)||all(r,'.btn-success').find(vis)||mainBtn(r).pop();
+const go=el=>{if(!el)return;el.focus();el.select&&el.matches('input')&&el.select();el.scrollIntoView({block:'nearest'})};
 
-function move(items,dir){
-  if(!items.length)return null;
-  let i=items.findIndex(x=>x.classList.contains('kb-active'));
-  items.forEach(x=>x.classList.remove('kb-active'));
-  i=i<0?(dir>0?0:items.length-1):(i+dir+items.length)%items.length;
-  items[i].classList.add('kb-active');
-  items[i].scrollIntoView({block:'nearest'});
-  return items[i];
+/* Enter = पुढचा field, Shift+Enter = मागचा */
+function step(a,dir){
+  const r=scope(), row=a.closest('.bank-row');
+  if(row&&dir>0){
+    const inp=all(row,'input'), empty=!inp[0].value.trim()&&!inp[1].value.trim();
+    if(a===inp[0]&&empty){go(saveBtn(r));return}
+    if(a===inp[2]&&!row.nextElementSibling){
+      const box=row.parentElement;
+      box.id==='bank-rows-container'?App.Customers.addBankRow():App.Customers.addBankRowTo(box.id);
+      go(box.lastElementChild.querySelector('input'));return;
+    }
+  }
+  const f=fields(r), i=f.indexOf(a), n=f[i+dir];
+  if(n)go(n); else if(dir>0)go(saveBtn(r));
 }
 
-/* sidebar group headers ला keyboard focus */
-const oldSide=App.UI.renderSidebar.bind(App.UI);
-App.UI.renderSidebar=function(){
-  oldSide(); lastSide=null;
-  document.querySelectorAll('#sidebar-nav .nav-header').forEach(h=>h.tabIndex=0);
+/* page / popup उघडल्यावर आपोआप focus */
+const auto=()=>{
+  if(modalOpen())return;
+  const f=fields($('#content-area')).find(x=>x.matches('input:not([type=checkbox]):not([type=radio]),textarea'));
+  if(f)f.focus();
 };
+new MutationObserver(m=>{if(m.some(x=>[...x.addedNodes].some(n=>n.nodeType===1&&!n.classList.contains('backup-banner'))))setTimeout(auto,30)}).observe($('#content-area'),{childList:true});
+all(document,'.modal-overlay').forEach(o=>{
+  let was=false;
+  new MutationObserver(()=>{
+    const is=o.classList.contains('open'); if(is===was)return; was=is;
+    if(!is){setTimeout(auto,30);return}
+    setTimeout(()=>{
+      const f=fields(o)[0], p=o.querySelector('.picker-item');
+      document.activeElement?.blur();
+      if(f)go(f);
+      else if(p)p.classList.add('kb-active');
+      else if(o.querySelector('#confirm-action-btn'))o.querySelector('.modal-footer .btn-ghost').focus(); // चुकून delete होऊ नये
+    },30);
+  }).observe(o,{attributes:true,attributeFilter:['class']});
+});
+new MutationObserver(()=>{
+  const c=all(document,'#fy-list .fy-card'); c.forEach(x=>x.tabIndex=0);
+  if(c[0]&&vis(c[0]))c[0].focus();
+}).observe($('#fy-list'),{childList:true});
+new MutationObserver(()=>all(document,'.tab:not([tabindex]),.month-chip:not([tabindex])').forEach(x=>x.tabIndex=0)).observe(document.body,{childList:true,subtree:true});
 
-document.addEventListener('keydown',function(e){
-  if(e.ctrlKey||e.altKey||e.metaKey)return;
-  if(App.SnakeGame&&App.SnakeGame.active&&e.key!=='Escape')return;   // Snake game ला त्रास नको
-  const k=e.key,a=document.activeElement,modal=openModal();
-  const inSide=!!(a&&a.closest&&a.closest('#sidebar')),isTyping=typing(a);
+const oldSide=App.UI.renderSidebar.bind(App.UI);
+App.UI.renderSidebar=function(){oldSide();all(document,'#sidebar-nav .nav-header').forEach(h=>h.tabIndex=0)};
 
-    /* ---------- ESC ---------- */
-    if(k==='Escape')return;   // Esc handling vegla script madhe aahe
-    if($('#ts-overlay.open'))return;                                  // Theme Studio स्वतः बंद होतो
-    if(modal){ if(App.SnakeGame.active)App.SnakeGame.stop(); else App.UI.closeModal(modal.id); e.preventDefault(); return; }
-    const acs=[...document.querySelectorAll('.autocomplete-list:not(.hidden)')];
-    if(acs.length){acs.forEach(x=>x.classList.add('hidden'));e.preventDefault();return;}
-    if(isTyping)a.blur();                                             // typing field सोडा, आणि लगेच पुढे Dashboard ला जा
-    if(vis($('#main-app'))&&State.currentFY&&!document.getElementById('dash-root')){
-      e.preventDefault();
-      App.Dashboard.render();
-    }
-    return;
+function move(items,d,cur){
+  if(!items.length)return;
+  let i=items.indexOf(cur); if(i<0)i=items.findIndex(x=>x.classList.contains('kb-active'));
+  items.forEach(x=>x.classList.remove('kb-active'));
+  const n=items[i<0?(d>0?0:items.length-1):(i+d+items.length)%items.length];
+  n.classList.add('kb-active'); n.scrollIntoView({block:'nearest'}); return n;
+}
+document.addEventListener('input',()=>all(document,'.picker-item.kb-active').forEach(x=>x.classList.remove('kb-active')));
+
+window.addEventListener('keydown',e=>{
+  const k=e.key, a=document.activeElement||document.body, modal=modalOpen(), inApp=vis($('#main-app'))&&!!State.currentFY;
+  const stop=()=>{e.preventDefault();e.stopPropagation()};
+  if($('#ts-overlay.open'))return;
+  if(k==='Escape'){
+    const ac=all(document,'.autocomplete-list:not(.hidden)');
+    if(ac.length)ac.forEach(x=>x.classList.add('hidden'));
+    else if(modal)App.UI.closeModal(modal.id);
+    else if(inApp){a.blur();App.Dashboard.render()}
+    return stop();
   }
-  /* ---------- ARROW UP / DOWN ---------- */
+  if(App.SnakeGame.active)return;
+  /* shortcuts */
+  if((e.ctrlKey||e.metaKey)&&(e.code==='KeyS'||k==='Enter')){
+    const b=a.id==='new-note'?$('#diary-content .btn-success'):saveBtn(scope());
+    stop(); if(b&&!e.repeat)b.click(); return;
+  }
+  if(e.altKey&&inApp&&!modal){
+    const f={KeyD:()=>App.Dashboard.render(),KeyA:()=>App.Customers.renderAdd(),KeyV:()=>App.Customers.renderView(),KeyS:()=>App.Customers.renderSearch(),KeyM:()=>go($('#sidebar-nav .nav-btn'))}[e.code];
+    if(f){stop();f();} return;
+  }
+  if(e.ctrlKey||e.altKey||e.metaKey)return;
+
+  const list=a.classList.contains('bank-name')?a.nextElementSibling:null;
+  const sugg=list&&!list.classList.contains('hidden')?[...list.children]:[];
+  const picks=all(scope(),'.picker-item').filter(vis);
+
   if(k==='ArrowDown'||k==='ArrowUp'){
     const d=k==='ArrowDown'?1:-1;
-    if(a&&a.classList&&a.classList.contains('bank-name')){            // Bank name autocomplete
-      const l=a.nextElementSibling;
-      if(l&&!l.classList.contains('hidden')&&l.children.length){
-        const it=[...l.children];
-        let i=it.findIndex(x=>x.classList.contains('active'));
-        it.forEach(x=>x.classList.remove('active'));
-        i=i<0?(d>0?0:it.length-1):(i+d+it.length)%it.length;
-        it[i].classList.add('active'); e.preventDefault(); return;
-      }
+    if(sugg.length){
+      let i=sugg.findIndex(x=>x.classList.contains('active'));
+      sugg.forEach(x=>x.classList.remove('active'));
+      sugg[i<0?(d>0?0:sugg.length-1):(i+d+sugg.length)%sugg.length].classList.add('active'); return stop();
     }
-    if(a&&(a.tagName==='SELECT'||a.tagName==='TEXTAREA'))return;
-    if(vis($('#fy-screen'))){                                         // Financial Year निवड screen
-      if(!isTyping){move([...document.querySelectorAll('#fy-list .fy-card')],d);e.preventDefault();}
-      return;
+    if(a.matches('select,textarea'))return;
+    if(a.closest('#sidebar')){
+      const s=all(document,'#sidebar-nav .nav-header,#sidebar-nav .nav-btn').filter(vis);
+      go(s[Math.max(0,Math.min(s.length-1,s.indexOf(a)+d))]); return stop();
     }
-    if(!inSide){                                                      // search results / picker list
-      const p=pickers();
-      if(p.length){move(p,d);e.preventDefault();return;}
-    }
-    if(modal||isTyping)return;
-    const rows=rowsIn();
-    if(inSide||!rows.length){                                         // sidebar मध्ये फिरणे
-      const items=sideItems(); if(!items.length)return;
-      let idx=items.indexOf(a); if(idx<0)idx=items.indexOf(lastSide);
-      const next=idx<0?(d>0?0:items.length-1):Math.max(0,Math.min(items.length-1,idx+d));
-      items[next].focus(); lastSide=items[next]; e.preventDefault();
-    }else{ move(rows,d); e.preventDefault(); }                       // table rows मध्ये फिरणे
+    if(picks.length){move(picks,d);return stop()}
+    if(vis($('#fy-screen'))&&!typing(a)){const c=all(document,'#fy-list .fy-card');go(c[(c.indexOf(a)+d+c.length)%c.length]);return stop()}
+    if(typing(a)||modal)return;
+    const rows=all(scope(),'.data-table tbody tr').filter(r=>vis(r)&&r.children.length>1);
+    if(rows.length){move(rows,d);return stop()}
+    const kb=all(scope(),'[data-kb]');
+    if(kb.length){go(kb[(kb.indexOf(a)+d+kb.length)%kb.length]);return stop()}
     return;
   }
-
-  /* ---------- ARROW LEFT / RIGHT ---------- */
-  if(k==='ArrowLeft'||k==='ArrowRight'){
-    if(vis($('#fy-screen'))&&!isTyping){move([...document.querySelectorAll('#fy-list .fy-card')],k==='ArrowRight'?1:-1);e.preventDefault();return;}
-    if(isTyping||modal)return;
-    if(inSide){
-      if(a.classList.contains('nav-header')){
-        const open=a.nextElementSibling.classList.contains('open');
-        if(k==='ArrowRight'&&!open){a.click();e.preventDefault();return;}
-        if(k==='ArrowLeft'&&open){a.click();e.preventDefault();return;}
-      }else if(k==='ArrowLeft'&&a.closest('.nav-items')){
-        const h=a.closest('.nav-group').querySelector('.nav-header'); h.focus(); lastSide=h; e.preventDefault(); return;
-      }
-      if(k==='ArrowRight'){                                           // content कडे जा
-        lastSide=a; const t=pickers().length?pickers():rowsIn();
-        if(t.length){a.blur();move(t,1);e.preventDefault();}
-      }
-    }else if(k==='ArrowLeft'){                                        // परत sidebar कडे
-      const items=sideItems(), t=(lastSide&&vis(lastSide))?lastSide:items[0];
-      if(t){t.focus();e.preventDefault();}
+  if((k==='ArrowLeft'||k==='ArrowRight')&&!typing(a)){
+    if(a.matches('.nav-header')){const open=a.nextElementSibling.classList.contains('open');if(open!==(k==='ArrowRight'))a.click();return stop()}
+    if(a.matches('[data-kb],.fy-card,.month-chip,.tab')){
+      const g=all(scope(),a.matches('.fy-card')?'.fy-card':a.matches('.tab')?'.tab':a.matches('.month-chip')?'.month-chip':'[data-kb]');
+      go(g[(g.indexOf(a)+(k==='ArrowRight'?1:-1)+g.length)%g.length]);return stop();
     }
     return;
   }
-
-  /* ---------- ENTER ---------- */
-  if(k==='Enter'){
-    if(a&&a.classList&&a.classList.contains('nav-header')){a.click();e.preventDefault();return;}
-    if(a&&a.classList&&a.classList.contains('bank-name')){
-      const l=a.nextElementSibling, it=l&&l.querySelector('.autocomplete-item.active');
-      if(it){it.dispatchEvent(new MouseEvent('mousedown',{bubbles:true}));e.preventDefault();e.stopPropagation();return;}
-    }
-    if(a&&['TEXTAREA','SELECT','BUTTON','A'].includes(a.tagName))return;
-    if(vis($('#fy-screen'))&&!isTyping){
-      const c=$('#fy-list .kb-active'); if(c){c.click();e.preventDefault();} return;
-    }
-    if(!inSide){
-      const hp=scopeEl().querySelector('.picker-item.kb-active');
-      if(hp&&vis(hp)){e.preventDefault();e.stopPropagation();hp.click();return;}
-    }
-    if(modal){                                                        // popup मध्ये Enter = Save / Primary button
-      const b=modal.querySelector('.modal-footer .btn-success:not([disabled]),.modal-footer .btn-primary:not([disabled])');
-      if(b){e.preventDefault();b.click();}
-      return;
-    }
-    if(!isTyping&&!inSide){
-      const r=$('#content-area tr.kb-active');
-      if(r&&vis(r)){
-        e.preventDefault();
-        const cb=r.querySelector('input[type=checkbox]');
-        if(cb)cb.click();
-        else if(r.hasAttribute('ondblclick'))r.dispatchEvent(new MouseEvent('dblclick',{bubbles:true}));
-        else r.click();
-      }
-    }
+  if(k===' '&&a.matches('.month-chip,.tab,[data-kb]')){a.click();return stop()}
+  if(k!=='Enter')return;
+  if(e.repeat)return stop();
+  if(a.matches('button,a'))return;
+  const s=sugg.find(x=>x.classList.contains('active'));
+  if(s){App.Customers.selectBank(s);step(a,1);return stop()}
+  if(list)list.classList.add('hidden');
+  const hp=picks.find(x=>x.classList.contains('kb-active'));
+  if(hp){stop();hp.click();return}
+  if(a.matches('.nav-header,.tab,[data-kb],.fy-card')){stop();a.click();return}
+  if((a.getAttribute('onkeydown')||'').includes("'Enter'"))return;      // search box: Enter = शोधा
+  if(a.id==='login-password'||a.id==='new-fy-year'&&!e.shiftKey){if(a.id==='new-fy-year'){stop();App.FY.create()}return}
+  if(['new-note','doc-message','greet-msg'].includes(a.id))return;      // इथे Enter = नवीन ओळ
+  if(a.matches('textarea')&&e.shiftKey)return;
+  if(a.matches(FIELD)){stop();step(a,e.shiftKey?-1:1);return}
+  const r=$('#content-area tr.kb-active');
+  if(r&&!modal){
+    stop(); const cb=r.querySelector('input[type=checkbox]');
+    if(cb)cb.click(); else if(r.hasAttribute('ondblclick'))r.dispatchEvent(new MouseEvent('dblclick',{bubbles:true})); else r.click();
   }
 },true);
+setTimeout(()=>{const s=$('#status-text');s.parentElement.title=s.parentElement.textContent;s.parentElement.insertAdjacentHTML('beforeend','<span style="margin-left:auto">Enter: पुढे | Shift+Enter: मागे | Ctrl+S: Save | Esc: Dashboard | Alt+A/V/S/M: Add, View, Search, Menu</span>')},0);
 })();
-</script>
-    <script id="esc-to-dashboard">
-window.addEventListener('keydown', function(e){
-  if (e.key !== 'Escape' && e.keyCode !== 27) return;
-  console.log('ESC pressed');
-  try {
-    // Theme Studio ughda asel tar to swatah band hoto
-    const ts = document.getElementById('ts-overlay');
-    if (ts && ts.classList.contains('open')) return;
-
-    // 1) Popup ughda asel tar to band kara
-    const modal = [...document.querySelectorAll('.modal-overlay.open')].pop();
-    if (modal) {
-      if (App.SnakeGame && App.SnakeGame.active) App.SnakeGame.stop();
-      else App.UI.closeModal(modal.id);
-      return;
-    }
-
-    // 2) Bank autocomplete list ughdi asel tar ti band kara
-    const acs = [...document.querySelectorAll('.autocomplete-list:not(.hidden)')];
-    if (acs.length) { acs.forEach(x => x.classList.add('hidden')); return; }
-
-    // 3) Main app dakhvat nasel kinva FY select nasel tar kahi karu naka
-    const main = document.getElementById('main-app');
-    if (!main || main.classList.contains('hidden') || !State.currentFY) return;
-
-    // 4) Typing field madhun baher ya aani Dashboard var ja
-    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
-    if (!document.getElementById('dash-root')) App.Dashboard.render();
-  } catch (err) {
-    console.error('ESC error:', err);
-  }
-}, true);
 </script>
 </body>
 </html>
